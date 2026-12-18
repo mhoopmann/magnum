@@ -124,13 +124,14 @@ private:
   int maxModCount;
   int pep1Len;
 
-  char* pep1;
+  char* pep1 = NULL;
 
   bool nPep1; //peptide has protein n-terminus
   bool cPep1; //peptide has protein c-terminus
 
   std::vector<mModPos> modQueue;
   std::vector<double>  modMassArray;
+  std::vector<size_t>  adductIndex;
   //std::vector<MIonSet> sets;
 
   //Utilities

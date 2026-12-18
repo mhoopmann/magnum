@@ -4,8 +4,8 @@
 #include "MLog.h"
 #include "MParams.h"
 
-#define VERSION "1.5.3"
-#define BDATE "Apr 25 2024"
+#define VERSION "1.6.4"
+#define BDATE "Sep 16 2025"
 
 class MagnumManager {
 public:

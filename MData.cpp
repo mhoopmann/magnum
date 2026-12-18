@@ -33,11 +33,13 @@ deque<Spectrum*> MData::dMS1;
 vector<Spectrum*> MData::vMS1Buffer;
 Mutex MData::mutexLockMS1;
 CHardklor2** MData::h;
+CHardklor** MData::hAlt;
 CAveragine** MData::averagine;
 CMercury8** MData::mercury;
 CModelLibrary* MData::models;
 Mutex* MData::mutexHardklor;
 CHardklorSetting MData::hs;
+CHardklorSetting MData::hsAlt;
 bool* MData::bHardklor;
 
 int MData::maxPrecursorMass;
@@ -293,6 +295,36 @@ void MData::initHardklor(){
   models->eraseLibrary();
   models->buildLibrary(2, 8, pepVariants);
 
+  if (params->atomSig.size() > 0) {
+    hsAlt.winSize = 10;
+    hsAlt.peptide = 4;
+    hsAlt.sn = 0;
+    hsAlt.depth = 3;
+    hsAlt.minCharge = 2;
+    hsAlt.maxCharge = 8;
+    if (params->instrument == 1) hsAlt.msType = FTICR;
+    else hsAlt.msType = OrbiTrap;
+    hsAlt.res400 = params->ms1Resolution;
+    hsAlt.corr = params->atomSigThreshold; //0.875;
+    hsAlt.centroid = true;
+    hsAlt.noBase = true;
+
+    strcpy(hsAlt.inFile, "PLTmp.ms1");
+    hsAlt.fileFormat = ms1;
+
+    for (size_t a = 0;a < params->atomSig.size();a++) {
+      hv.addAtom(params->atomSig[a].index, params->atomSig[a].count);
+      hsAlt.variant->push_back(hv);
+    }
+
+    hAlt = new CHardklor * [params->threads]();
+    for (int a = 0;a < params->threads;a++) {
+      hAlt[a] = new CHardklor(averagine[a], mercury[a]);
+      hAlt[a]->Echo(false);
+      hAlt[a]->SetResultsToMemory(true);
+    }
+  }
+
 }
 
 MSpectrum& MData::at(const int& i){
@@ -539,7 +571,7 @@ void MData::exportPepXML(NeoPepXMLParser*& p, vector<mResults>& r){
       sh.num_tot_proteins=(int)r[a].proteins.size();
       sh.calc_neutral_pep_mass=r[a].psmMass;
       sh.massdiff=s.precursor_neutral_mass-sh.calc_neutral_pep_mass;
-      if(fabs(sh.massdiff<0.000001)) sh.massdiff=0;
+      if(fabs(sh.massdiff)<0.000001) sh.massdiff=0;
 
       //Add scores
       sprintf(str,"%.4lf",r[a].scoreMagnum);
@@ -1447,6 +1479,7 @@ bool MData::readSpectra(){
 void MData::releaseHardklor(){
   for (int a = 0; a<params->threads; a++){
     delete h[a];
+    if(params->atomSig.size()>0) delete hAlt[a];
     Threading::DestroyMutex(mutexHardklor[a]);
     delete averagine[a];
     delete mercury[a];
@@ -2258,7 +2291,7 @@ int MData::processPrecursor(mMS2struct* s, int tIndex){
 
   //Average points between mz-1.5 and mz+2
   Spectrum sp;
-  averageScansCentroid(vs, sp, mz - 1.0, mz + 1.5);
+  averageScansCentroid(vs, sp, mz - 1.5, mz + 1.5); //note: prior to v1.6.1, this was mz-1.0, mz+1.5. It was widened for chlorine signatures.
   if (sp.size() == 0) {
     cout << "\n   WARNING: Unexpected precursor scan data!";
     if (!params->ms1Centroid) cout << " Params are set to MS1 profile mode, but are MS1 scans centroided?" << endl;
@@ -2285,6 +2318,8 @@ int MData::processPrecursor(mMS2struct* s, int tIndex){
   h[tIndex]->GoHardklor(hs, &sp);
 
   //If nothing was found, really narrow down the window and try again.
+  //not sure if this is helpful...
+  //TODO: re-evaluate this in the context of atomic signatures in v1.6.1 and higher.
   if (h[tIndex]->Size() == 0){
     averageScansCentroid(vs, sp, mz - 0.6, mz + 1.2);
     sp.setScanNumber(dMS1[precursor]->getScanNumber());
@@ -2323,31 +2358,112 @@ int MData::processPrecursor(mMS2struct* s, int tIndex){
     }
   }
 
-  if (corr>0){
+  if (corr > 0) {
     pre.monoMass = monoMass;
     pre.charge = charge;
     pre.corr = corr;
     pre.label = 0;
-    pre.type=2;
+    pre.type = 2;
     s->pls->addPrecursor(pre, params->topCount);
-    //also add isotope error
-    if (params->isotopeError>0){
-      pre.monoMass -= 1.00335483;
-      pre.corr = -1;
-      pre.offset=-1;
+  }
+
+  //Try putting alternate chemistries here
+  if (params->atomSig.size()>0) {
+    corr = 0;
+
+    //Perform the Modified Peptide Hardklor analysis on the same data if needed
+    hAlt[tIndex]->GoHardklor(hsAlt, &sp);
+    for (j = 0; j < hAlt[tIndex]->Size(); j++) {
+      if (hAlt[tIndex]->operator[](j).corr > corr) {
+        monoMass = hAlt[tIndex]->operator[](j).monoMass;
+        charge = hAlt[tIndex]->operator[](j).charge;
+        corr = hAlt[tIndex]->operator[](j).corr;
+        ret = 2;
+      }
+    }
+    if (corr > 0) {
+      pre.monoMass = monoMass;
+      pre.charge = charge;
+      pre.corr = corr;
+      pre.label = 3;
+      if (params->atomicProcessing > 0 && params->atomicProcessing<3) pre.type = 3;
+      else pre.type = 3;
+      pre.offset = 0;
       s->pls->addPrecursor(pre, params->topCount);
     }
-    if (params->isotopeError>1){
-      pre.monoMass -= 1.00335483;
-      pre.corr = -2;
-      pre.offset = -2;
-      s->pls->addPrecursor(pre, params->topCount);
+  }
+
+  //First, check if multiple precursors from Hardklor are listed. This occurs when
+  //using atomic processing. The one to keep depends on the user's run parameters.
+  if (s->pls->sizePrecursor() > 1) {
+    bool bCheck = true;
+    while (bCheck) {
+      bCheck = false;
+      for (k = 0; k < s->pls->sizePrecursor() - 1; k++) {
+        for (j = k + 1; j < s->pls->sizePrecursor(); j++) {
+          //if both came from Hardklor
+          if (s->pls->getPrecursor(k).corr > 0 && s->pls->getPrecursor(j).corr > 0) {
+
+            //Special rules for atomic processing
+            if (params->atomSig.size() > 0) {
+
+              //If atomic signature is preferred, follow these rules
+              if (params->atomicProcessing == 1 || params->atomicProcessing == 2) {
+
+                //if either has the atom sig, keep it and toss the other
+                if (s->pls->getPrecursor(k).type == 3)  s->pls->erasePrecursor(j);
+                else if (s->pls->getPrecursor(j).type == 3) s->pls->erasePrecursor(k);
+                else { //not sure this ever occurs
+                  if (s->pls->getPrecursor(k).corr > s->pls->getPrecursor(j).corr) s->pls->erasePrecursor(j);
+                  else s->pls->erasePrecursor(k);
+                }
+
+              //Otherwise, make it competitive, and keep higher corr
+              } else {
+                if(s->pls->getPrecursor(k).corr > s->pls->getPrecursor(j).corr) s->pls->erasePrecursor(j);
+                else s->pls->erasePrecursor(k);
+              }
+
+            //No atomic processing, just keep the higher corr
+            } else {
+              if (s->pls->getPrecursor(k).corr > s->pls->getPrecursor(j).corr) s->pls->erasePrecursor(j);
+              else s->pls->erasePrecursor(k);
+            }
+
+            bCheck = true;
+            break;
+
+          }
+        }
+        if (bCheck) break;
+      }
     }
-    if (params->isotopeError>2){
-      pre.monoMass -= 1.00335483;
-      pre.corr = -3;
-      pre.offset = -3;
-      s->pls->addPrecursor(pre, params->topCount);
+
+  }
+
+  //Apply isotope error to any Hardklor determined precursor ions
+  for (k = 0;k < s->pls->sizePrecursor();k++) {
+    mPrecursor p = s->pls->getPrecursor(k);
+    if (p.corr > 0) {
+      //add isotope error
+      if (params->isotopeError > 0) {
+        p.monoMass -= 1.00335483;
+        p.corr = -1;
+        p.offset = -1;
+        s->pls->addPrecursor(p, params->topCount);
+      }
+      if (params->isotopeError > 1) {
+        p.monoMass -= 1.00335483;
+        p.corr = -2;
+        p.offset = -2;
+        s->pls->addPrecursor(p, params->topCount);
+      }
+      if (params->isotopeError > 2) {
+        p.monoMass -= 1.00335483;
+        p.corr = -3;
+        p.offset = -3;
+        s->pls->addPrecursor(p, params->topCount);
+      }
     }
   }
 
@@ -2361,13 +2477,16 @@ int MData::processPrecursor(mMS2struct* s, int tIndex){
       for (k = 0; k<s->pls->sizePrecursor() - 1; k++){
         for (j = k + 1; j<s->pls->sizePrecursor(); j++){
           if (fabs(s->pls->getPrecursor(k).monoMass - s->pls->getPrecursor(j).monoMass) / s->pls->getPrecursor(k).monoMass*1e6 < params->ppmPrecursor){
-            if(s->pls->getPrecursor(k).type == s->pls->getPrecursor(j).type){
-              if (s->pls->getPrecursor(k).corr>s->pls->getPrecursor(j).corr) s->pls->erasePrecursor(j);
+            
+            //if the same type, keep highest corr, otherwise keep highest type
+            if (s->pls->getPrecursor(k).type == s->pls->getPrecursor(j).type) {
+              if (s->pls->getPrecursor(k).corr > s->pls->getPrecursor(j).corr) s->pls->erasePrecursor(j);
               else s->pls->erasePrecursor(k);
             } else {
-              if(s->pls->getPrecursor(k).type > s->pls->getPrecursor(j).type) s->pls->erasePrecursor(j);
+              if (s->pls->getPrecursor(k).type > s->pls->getPrecursor(j).type) s->pls->erasePrecursor(j);
               else s->pls->erasePrecursor(k);
             }
+
             bCheck = true;
             break;
           }

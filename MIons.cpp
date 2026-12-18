@@ -184,7 +184,7 @@ void MIons::modIonsNew(const string& mask, size_t pepIndex, double mass, size_t 
 
   //add all modification masses
   for (int a = 0; a < mask.size() - 2; a++) {
-    if (mask[a] != '0') {
+    if (mask[a] != '0' && mask[a]!='x') {
       //cout << mask << " has mod at: " << a << "  new mass=" << m << " val=" << mask[a] - 49 << " aa:" << pep1[a] << " wtf:" << aaMod[pep1[a]].mod[mask[a] - 49].mass << endl;
       m += aaMod[pep1[a]].mod[mask[a] - 49].mass;
     }
@@ -197,7 +197,7 @@ void MIons::modIonsNew(const string& mask, size_t pepIndex, double mass, size_t 
   //process sequence
   for (int a = 0; a < mask.size() - stop; a++) {
     if (mask[a] == 'x') bAdduct = true;
-    if (mask[a] != '0') m += aaMod[pep1[a]].mod[mask[a] - 49].mass;
+    if (mask[a] != '0' && mask[a]!='x') m += aaMod[pep1[a]].mod[mask[a] - 49].mass;
     m += aaMass[pep1[a]];
     if(bAdduct) addPeakNew(-m, trueMass, pepIndex);
     else addPeakNew(m, trueMass, pepIndex);
@@ -344,11 +344,26 @@ void MIons::modIonsMaskRec(int pos, double mMass, int oSite, size_t pepNum, int 
 
     //only check modifications if adduct is not attached and we are allowed more modifications
     if (i > modSite && i != oSite && depth < maxModCount) {
+
+
+
       //Check if amino acid is on the modification list
       for (int j = 0; j < aaMod[pep1[i]].count; j++) {
 
         //skip mods if it is xl mod on a cut site - is this relevant in Magnum?
         if (aaMod[pep1[i]].mod[j].xl && i == pep1Len - 1 && !cPep1) continue;
+
+        //MH: new in 1.6.0
+        //skip mods on last available adduct site if adduct is not localized, because then it be adducted to the peptide.
+        //should include n- and c-termini, if those are allowed sites
+        if (oSite == -99) {
+          size_t w;
+          for (w = 0;w < adductIndex.size();w++) {
+            if (adductIndex[w] == i) continue;
+            if (mask[adductIndex[w]] == '0') break;
+          }
+          if (w == adductIndex.size()) continue;
+        }
 
         //Add masses
         pepCount++;
@@ -530,6 +545,13 @@ void MIons::setPeptide(char* seq, int len, double mass, bool nTerm, bool cTerm){
   strncpy(pp, seq, len);
   pp[len] = '\0';
   pepseq = pp;
+
+  adductIndex.clear();
+  for (size_t a = 0;a < len;a++) {
+    if (site[pp[a]]) adductIndex.push_back(a);
+  }
+  if (site['n']) adductIndex.push_back((size_t)len);
+  if (site['c']) adductIndex.push_back((size_t)len + 1);
 
 }
 
